@@ -1,6 +1,6 @@
 # Система планирования культурного досуга
 
-Проект ПР1 → ПР2 → ПР3 → ПР5 → ПР6 → ПР7 → ПР9 → ПР10 → ПР11 → ПР13: подбор культурных
+Проект ПР1 → ПР2 → ПР3 → ПР5 → ПР6 → ПР7 → ПР9 → ПР10 → ПР11 → ПР13 → ПР14: подбор культурных
 мероприятий и сохранение записей посетителей. Консольное приложение (ПР3)
 дополнено веб-интерфейсом на Django (ПР5), страницы которого в ПР6 переведены
 на шаблоны Django, в ПР7 получили базу SQLite и SQL-запросы, а в ПР9 слой
@@ -8,7 +8,8 @@
 ORM-запросы; в ПР10 настроены административная панель Django, статусы
 записей, менеджеры запросов, адреса по slug и Django Debug Toolbar, а в
 ПР11 добавлены формы Django: фильтрация, создание, редактирование и отмена
-записей, добавление мероприятий с загрузкой постера.
+записей, добавление мероприятий с загрузкой постера. ПР13 переводит
+страницы на CBV, а ПР14 добавляет учётные записи и личный список записей.
 Исходные проверки возраста, категории, бюджета, даты и свободных
 мест сохранены и по-прежнему работают в консольной версии.
 
@@ -22,13 +23,11 @@ ORM-запросы; в ПР10 настроены административна�
 мероприятия для посетителя; добавление и отмена записи; история записей,
 посетители и статистика; добавление посетителя и нового мероприятия.
 
-**Веб-интерфейс** (ПР5–ПР9): список мероприятий с поиском, фильтром по
-категории и сортировкой; карточка мероприятия с числом свободных мест и
-записавшимися посетителями; поиск по датам и цене; подбор мероприятий для
-посетителя; список записей с фильтрацией по дате, мероприятию, посетителю и
-статусу, сортировкой и постраничным выводом; карточка записи; статистика;
-формы (ПР11): запись посетителя на мероприятие, изменение и отмена записи,
-добавление и изменение мероприятия с постером.
+**Веб-интерфейс**: каталог с поиском и фильтрами, карточки с числом
+свободных мест, подбор мероприятий и общая статистика. В личном разделе
+можно создавать, изменять и отменять свои записи, фильтровать их по
+дате, мероприятию и статусу. Доступны регистрация, вход, выход, профиль,
+смена и восстановление пароля.
 
 ## Используемые технологии
 
@@ -63,31 +62,36 @@ Django-проект называется `leisure`, веб-часть разде
 | `catalog` | каталог мероприятий | `Event` |
 | `visitors` | посетители (ПР9) | `User` |
 | `planner` | записи посетителей на мероприятия | `Plan` |
+| `accounts` | аутентификация и профиль | `User` |
 
 Приложения названы `catalog` и `planner`, а не `events` и `plans`: пакеты с
 такими именами скрыли бы модули `events.py` и `plans.py` консольной версии.
-Модель `visitors.User` — посетитель предметной области, а не встроенный
-пользователь `django.contrib.auth`.
+`visitors.User` хранит возраст и параметры подбора. `accounts.User`
+хранит учётные данные, имя для отображения и связь с посетителем.
 
 ### Страницы и маршруты
 
-| URL | Имя маршрута | View-функция | Данные |
+| URL | Имя маршрута | Представление | Данные |
 | --- | --- | --- | --- |
-| `/` | `homepage:index` | `homepage.views.index` | — |
+| `/` | `homepage:index` | `homepage.views.HomeView` | — |
 | `/events/` (`?q=&category=&sort=`) | `catalog:list` | `catalog.views.event_list` | ORM |
 | `/events/search/` | `catalog:search` | `catalog.views.event_search` | ORM |
 | `/events/recommend/` | `catalog:recommend` | `catalog.views.event_recommend` | ORM |
 | `/events/<int:event_id>/` | `catalog:detail_by_id` | `catalog.views.event_redirect` | 301 на адрес по slug |
-| `/events/<slug:slug>/` | `catalog:detail` | `catalog.views.event_detail` | ORM |
+| `/events/<slug:slug>/` | `catalog:detail` | `catalog.views.EventDetailView` | ORM |
 | `/admin/` | — | Django Admin | ORM |
-| `/plans/` (`?date=&event=&user=&status=&sort=&page=`) | `planner:list` | `planner.views.plan_list` | ORM |
+| `/plans/` (`?date=&event=&status=&sort=&page=`) | `planner:list` | `planner.views.PlanListView` | ORM |
 | `/plans/statistics/` | `planner:statistics` | `planner.views.statistics` | ORM |
-| `/plans/create/` (`?event=&user=`) | `planner:create` | `planner.views.plan_create` | GET – форма, POST – сохранение |
-| `/plans/<int:plan_id>/edit/` | `planner:update` | `planner.views.plan_update` | GET/POST, только активные записи |
+| `/plans/create/` (`?event=`) | `planner:create` | `planner.views.PlanCreateView` | GET – форма, POST – сохранение |
+| `/plans/<int:plan_id>/edit/` | `planner:update` | `planner.views.PlanUpdateView` | GET/POST, только активные записи |
 | `/plans/<int:plan_id>/cancel/` | `planner:cancel` | `planner.views.plan_cancel` | только POST (`@require_POST`) |
 | `/events/create/` | `catalog:create` | `catalog.views.event_create` | GET/POST, загрузка постера |
 | `/events/<slug:slug>/edit/` | `catalog:update` | `catalog.views.event_update` | GET/POST, замена постера |
-| `/plans/<int:plan_id>/` | `planner:detail` | `planner.views.plan_detail` | ORM |
+| `/plans/<int:plan_id>/` | `planner:detail` | `planner.views.PlanDetailView` | ORM |
+
+Страницы аккаунта: /accounts/register/, /accounts/login/, /accounts/profile/,
+/accounts/password/change/ и /accounts/password/reset/. Выход выполняется
+формой POST /accounts/logout/. Личные записи доступны после входа.
 
 Пространства имён задаются переменной `app_name` в `urls.py` приложений.
 Карточки мероприятия и записи получают объект через `get_object_or_404()`:
@@ -162,7 +166,7 @@ Django-проект называется `leisure`, веб-часть разде
 
 | Форма | Файл | Тип | Назначение |
 | --- | --- | --- | --- |
-| `PlanFilterForm` | `planner/forms.py` | `forms.Form` | GET-фильтры списка записей: `date` (DateField), `event`, `user` (ModelChoiceField), `status`, `sort` (ChoiceField) |
+| `PlanFilterForm` | `planner/forms.py` | `forms.Form` | GET-фильтры списка записей: `date` (DateField), `event` (ModelChoiceField), `status`, `sort` (ChoiceField) |
 | `PlanForm` | `planner/forms.py` | `forms.ModelForm` | создание и изменение записи: поля `event`, `user`, `comment`; `labels`, `help_texts`, `widgets` (Textarea), `error_messages` |
 | `EventSearchForm` | `catalog/forms.py` | `forms.Form` | поиск по датам и цене: `clean_max_price()`, `clean()` проверяет период |
 | `EventForm` | `catalog/forms.py` | `forms.ModelForm` | мероприятие и постер (`ImageField`), `clean_event_date()`, валидатор категории |
@@ -185,15 +189,11 @@ Django-проект называется `leisure`, веб-часть разде
   по `Plan.objects.active()` — отменённая запись место не занимает; при
   редактировании текущая запись исключается `exclude(pk=self.instance.pk)`.
 
-Обработка в представлениях: GET — пустая форма (для «Записаться» —
-начальные значения из `?event=&user=`), POST — `is_valid()`,
-`form.save(commit=False)`, статус `ACTIVE`, `save()`, сообщение
-`messages.success` и перенаправление; при ошибке форма показывается снова с
-введёнными значениями. Редактирование — `PlanForm(instance=plan)`, запись
-выбирается `get_object_or_404(Plan.objects.active(), pk=...)`. Отмена —
-кнопка-форма `method="post"` с `{% csrf_token %}`, представление
-`@require_POST` вызывает `plan.cancel()`: запись не удаляется, статус
-становится `cancelled`; GET-запрос даёт ответ 405.
+GET открывает форму, POST передаёт поля в OwnedPlanForm. Форма личного
+раздела скрывает выбор посетителя и получает его из аккаунта или записи.
+При ошибке возвращается заполненная форма. После сохранения открывается
+карточка. Отмена через POST с CSRF-токеном сохраняет запись со статусом
+cancelled. Для вошедшего владельца GET на адрес отмены возвращает 405.
 
 Загрузка постера: поле `Event.poster` (`ImageField(upload_to="events/")`,
 нужна библиотека Pillow), `MEDIA_URL = "/media/"`, `MEDIA_ROOT = BASE_DIR /
@@ -214,6 +214,28 @@ Django-проект называется `leisure`, веб-часть разде
   Нецифровой номер открывает первую страницу, номер вне диапазона — последнюю.
 - Отмена остаётся POST-операцией с CSRF-защитой и сохраняет запись в истории.
   На этапе ПР13 посетитель выбирается в форме, как в ПР11.
+
+## Пользователи и доступ (ПР14)
+
+- Пользовательская модель accounts.User наследует AbstractUser и подключена
+  через AUTH_USER_MODEL. Админка использует CustomUserAdmin и показывает
+  связанные записи владельца. Старые посетители получили связанные аккаунты
+  с непригодными для входа паролями. Администратор может настроить такой
+  аккаунт, сохранив связь с историей записей.
+- Регистрация создаёт аккаунт и профиль посетителя одной транзакцией.
+  Профиль позволяет менять отображаемое имя и почту. Для входа, выхода,
+  смены и сброса пароля используются представления Django Auth.
+- Письма сброса сохраняются в локальный каталог sent_emails.
+  DJANGO_SECRET_KEY задаёт секрет из окружения. При локальном запуске
+  без этой переменной ключ генерируется в .django-secret-key.
+- Сервер назначает владельца по request.user. Доступ из веб-интерфейса
+  к карточке, редактированию и отмене проверяется по владельцу.
+  Чужой и отсутствующий ID дают одинаковый 404. Каталог и агрегированная
+  статистика доступны до входа.
+- Группа «Менеджеры записей» получает planner.view_plan, planner.change_plan
+  и planner.cancel_plan. Для управления через админку участнику группы
+  дополнительно нужен статус персонала. Обычные маршруты /plans/ остаются
+  личными. Разрешение planner.cancel_plan открывает отмену в админке.
 
 ## Административная панель (ПР10)
 
@@ -365,6 +387,11 @@ python manage.py check
 python manage.py runserver
 ```
 
+При переходе с существующей SQLite-базы ПР13 остановите сервер, сохраните
+копию файла db.sqlite3 и выполните python manage.py upgrade_legacy_auth.
+Команда подключит новую модель к прежней таблице auth_user и применит
+остальные миграции. Для пустой базы подходит обычный migrate.
+
 После запуска откройте `http://127.0.0.1:8000/`. Консольная версия запускается
 командой `python main.py`. Проверка кода:
 
@@ -407,9 +434,6 @@ flake8 . --extend-exclude=venv
 * добавлены создание и изменение мероприятия с загрузкой постера;
 * фильтрация, сортировка и пагинация списка записей сохранены и работают
   через форму.
-
-Отложено до следующих работ: аутентификация пользователей и разграничение
-прав в пользовательской части.
 
 ## Автор
 

@@ -9,6 +9,9 @@ PlanForm) и отмена записи POST-запросом.
 """
 
 from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
 from django.db.models import (
     Avg,
     Count,
@@ -27,7 +30,7 @@ from django.views.generic import CreateView, DetailView, ListView, UpdateView
 
 from catalog.models import Event
 from leisure.mixins import DataMixin
-from planner.forms import PlanFilterForm, PlanForm
+from planner.forms import OwnedPlanForm, PlanFilterForm
 from planner.models import Plan
 from visitors.models import User
 
@@ -38,11 +41,10 @@ POPULAR_MIN_PLANS = 2
 PLAN_SORT_FIELDS = {
     "date": "event__event_date",
     "event": "event__name",
-    "user": "user__name",
 }
 
 
-class PlanListView(DataMixin, ListView):
+class PlanListView(LoginRequiredMixin, DataMixin, ListView):
     """Планы с фильтрами и устойчивым порядком для пагинации."""
 
     model = Plan
@@ -58,15 +60,13 @@ class PlanListView(DataMixin, ListView):
         self.filter_form.is_valid()
         data = self.filter_form.cleaned_data
 
-        plans = super().get_queryset()
+        plans = super().get_queryset().owned_by(self.request.user)
         if data.get("status"):
             plans = plans.filter(status=data["status"])
         if data.get("date"):
             plans = plans.for_date(data["date"])
         if data.get("event"):
             plans = plans.filter(event=data["event"])
-        if data.get("user"):
-            plans = plans.filter(user=data["user"])
         if data.get("sort"):
             plans = plans.order_by(PLAN_SORT_FIELDS[data["sort"]], "id")
 
@@ -77,7 +77,7 @@ class PlanListView(DataMixin, ListView):
             user_name=F("user__name"),
         ).values(
             "id", "status", "event_id", "event_name", "event_date",
-            "category", "user_id", "user_name",
+            "category", "user_id", "user_name", "owner_id",
         )
 
     def get_context_data(self, **kwargs):
@@ -162,8 +162,11 @@ def statistics(request):
         .order_by("-active_plans", "name")
     )
 
+    visitor_id = (
+        request.user.visitor_id if request.user.is_authenticated else None
+    )
     by_user = (
-        User.objects
+        User.objects.filter(pk=visitor_id)
         .annotate(
             user_name=F("name"),
             active_plans=Count("plans", filter=active),
@@ -192,7 +195,14 @@ def statistics(request):
     )
 
 
-class PlanDetailView(DataMixin, DetailView):
+class OwnedPlanMixin(LoginRequiredMixin):
+    """Запрашивает объекты только в пределах личного раздела."""
+
+    def get_queryset(self):
+        return super().get_queryset().owned_by(self.request.user)
+
+
+class PlanDetailView(OwnedPlanMixin, DataMixin, DetailView):
     """Карточка записи; неизвестный идентификатор возвращает 404."""
 
     model = Plan
@@ -206,11 +216,11 @@ class PlanDetailView(DataMixin, DetailView):
                                         **kwargs)
 
 
-class PlanCreateView(DataMixin, CreateView):
+class PlanCreateView(LoginRequiredMixin, DataMixin, CreateView):
     """Создание записи с проверками PlanForm."""
 
     model = Plan
-    form_class = PlanForm
+    form_class = OwnedPlanForm
     template_name = "planner/plan_form.html"
     title_page = "Новая запись на мероприятие"
 
@@ -218,25 +228,31 @@ class PlanCreateView(DataMixin, CreateView):
         return {
             **super().get_initial(),
             "event": self.request.GET.get("event"),
-            "user": self.request.GET.get("user"),
         }
+
+    def get_form_kwargs(self):
+        visitor = self.request.user.visitor
+        if visitor is None:
+            raise PermissionDenied("К аккаунту нужно привязать посетителя.")
+        return {**super().get_form_kwargs(), "visitor": visitor}
 
     def get_success_url(self):
         return reverse("planner:detail", args=[self.object.pk])
 
     def form_valid(self, form):
+        form.instance.owner = self.request.user
         form.instance.status = Plan.Status.ACTIVE
         response = super().form_valid(form)
         messages.success(self.request, f"Запись №{self.object.pk} оформлена.")
         return response
 
 
-class PlanUpdateView(DataMixin, UpdateView):
+class PlanUpdateView(OwnedPlanMixin, DataMixin, UpdateView):
     """Изменение только активной записи."""
 
     model = Plan
-    queryset = Plan.objects.active()
-    form_class = PlanForm
+    queryset = Plan.objects.active().select_related("user")
+    form_class = OwnedPlanForm
     template_name = "planner/plan_form.html"
     context_object_name = "plan"
     pk_url_kwarg = "plan_id"
@@ -245,6 +261,9 @@ class PlanUpdateView(DataMixin, UpdateView):
         return super().get_context_data(
             title=f"Изменение записи №{self.object.pk}", **kwargs,
         )
+
+    def get_form_kwargs(self):
+        return {**super().get_form_kwargs(), "visitor": self.object.user}
 
     def get_success_url(self):
         return reverse("planner:detail", args=[self.object.pk])
@@ -255,10 +274,13 @@ class PlanUpdateView(DataMixin, UpdateView):
         return response
 
 
+@login_required
 @require_POST
 def plan_cancel(request, plan_id):
     """POST /plans/<id>/cancel/: отмена записи (GET – ответ 405)."""
-    plan = get_object_or_404(Plan.objects.active(), pk=plan_id)
+    plan = get_object_or_404(
+        Plan.objects.active().owned_by(request.user), pk=plan_id,
+    )
     # Запись не удаляется: меняется статус на CANCELLED.
     plan.cancel()
     messages.success(request, f"Запись №{plan.pk} отменена.")

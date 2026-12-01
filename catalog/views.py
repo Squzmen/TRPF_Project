@@ -155,11 +155,16 @@ class EventDetailView(DataMixin, DetailView):
 
     def get_context_data(self, **kwargs):
         event = self.object
+        plans = event.plans.active()
+        if self.request.user.is_authenticated:
+            plans = plans.owned_by(self.request.user)
+        else:
+            plans = plans.none()
         return super().get_context_data(
             title=event.name,
             seats_left=event.seats_left,
             date_status=get_event_date_status(event.event_date, date.today()),
-            plans=event.plans.active().select_related("user"),
+            plans=plans.select_related("user"),
             **kwargs,
         )
 

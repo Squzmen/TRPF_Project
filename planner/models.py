@@ -4,6 +4,7 @@
 ПР10: статус записи на TextChoices и собственный менеджер PlanQuerySet.
 """
 
+from django.conf import settings
 from django.db import models
 
 from catalog.models import Event
@@ -16,6 +17,10 @@ class PlanQuerySet(models.QuerySet):
     def active(self):
         """Только активные записи – они занимают место на мероприятии."""
         return self.filter(status=Plan.Status.ACTIVE)
+
+    def owned_by(self, account):
+        """Записи, доступные текущей учётной записи в личном разделе."""
+        return self.filter(owner=account)
 
     def cancelled(self):
         """Только отменённые записи."""
@@ -58,6 +63,14 @@ class Plan(models.Model):
         related_name="plans",
         verbose_name="Посетитель",
     )
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="owned_plans",
+        verbose_name="Владелец",
+        null=True,
+        blank=True,
+    )
     status = models.CharField(
         max_length=12,
         choices=Status.choices,
@@ -81,6 +94,9 @@ class Plan(models.Model):
         ordering = ["event__event_date", "pk"]
         verbose_name = "Запись"
         verbose_name_plural = "Записи"
+        permissions = [
+            ("cancel_plan", "Может отменять любые записи"),
+        ]
 
     def __str__(self):
         return f"{self.user} — {self.event} ({self.event.event_date:%d.%m.%Y})"

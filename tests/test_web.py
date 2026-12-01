@@ -18,7 +18,6 @@ from catalog.models import Event
 from planner.models import Plan
 from plans import plan_statistics, remaining_seats
 from storage import load_data
-from visitors.models import User
 
 pytestmark = pytest.mark.usefixtures("project_data")
 
@@ -33,16 +32,18 @@ def template_names(response):
 
 
 @pytest.mark.parametrize("url", PAGES)
-def test_pages_open(client, url):
+def test_pages_open(client, url, login_visitor):
     """Каждая страница отвечает кодом 200 и возвращает HTML."""
+    login_visitor(1)
     response = client.get(url)
     assert response.status_code == 200
     assert "text/html" in response["Content-Type"]
 
 
 @pytest.mark.parametrize("url", PAGES)
-def test_pages_extend_base_template(client, url):
+def test_pages_extend_base_template(client, url, login_visitor):
     """Все страницы наследуют base.html и подключают навигацию."""
+    login_visitor(1)
     response = client.get(url)
     names = template_names(response)
     assert "base.html" in names
@@ -86,11 +87,12 @@ def test_named_urls_with_namespaces():
     assert reverse("planner:detail", args=[2]) == "/plans/2/"
 
 
-def test_templates_are_used_with_includes(client):
+def test_templates_are_used_with_includes(client, login_visitor):
     """Страницы собираются из шаблонов приложений и включаемых фрагментов."""
     events_page = client.get("/events/")
     assert {"catalog/event_list.html",
             "catalog/includes/event_card.html"} <= template_names(events_page)
+    login_visitor(1)
     plans_page = client.get("/plans/")
     assert {"planner/plan_list.html",
             "planner/includes/plan_status.html",
@@ -224,8 +226,8 @@ def test_event_recommend_unknown_user(client, value):
     assert "не найден" in response.content.decode()
 
 
-def test_event_detail_shows_seats_and_reverse_relation(client):
-    """Карточка: атрибуты Event, свободные места, записавшиеся посетители."""
+def test_event_detail_shows_seats_without_disclosing_other_plans(client):
+    """Публичная карточка показывает места, но не чужие записи."""
     events, _users, plans = load_data()
     for event in events:
         html = client.get(f"/events/{event.id}/",
@@ -235,80 +237,93 @@ def test_event_detail_shows_seats_and_reverse_relation(client):
         assert (f"свободно мест: {seats}" if seats else "мест нет") in html
         for plan in plans:
             if plan.event.id == event.id and not plan.is_cancelled:
-                assert escape(plan.user.name) in html
+                assert escape(plan.user.name) not in html
 
 
-def test_plans_page_shows_related_data_and_status(client):
-    """Список записей: данные связанных моделей и статус."""
+def test_plans_page_shows_related_data_and_status(client, login_visitor):
+    """Список отображает связанные данные только для собственных записей."""
+    login_visitor(1)
     response = client.get("/plans/", {"page": 1})
     html = response.content.decode()
-    assert f"Всего записей: {Plan.objects.count()}" in html
-    for plan in response.context["plans"]:
-        assert escape(plan["event_name"]) in html
-        assert escape(plan["user_name"]) in html
-        assert f'href="/plans/{plan["id"]}/"' in html
+    assert "Всего записей: 1" in html
+    assert [plan["id"] for plan in response.context["plans"]] == [1]
+    assert escape("Анна") in html
+    assert 'href="/plans/1/"' in html
+    assert 'href="/plans/2/"' not in html
 
 
-def test_plans_page_active_filter(client):
-    """status=active убирает отменённые записи."""
+def test_plans_page_active_filter(client, login_visitor):
+    """status=active убирает отменённые записи текущего владельца."""
+    login_visitor(2)
     html = client.get("/plans/", {"status": "active"}).content.decode()
-    active = Plan.objects.active().count()
-    assert f"Всего записей: {active}" in html
+    assert "Всего записей: 1" in html
     assert "plan-status-cancelled" not in html
 
 
-def test_plans_filter_by_event_and_user(client):
-    """Несколько фильтров сужают выборку как условие AND."""
+def test_plans_filter_by_event_always_applies_owner(client, login_visitor):
+    """Чужой ID посетителя в GET не изменяет границу доступа."""
+    login_visitor(1)
     response = client.get("/plans/", {"event": 1, "user": 4})
-    assert response.context["total"] == 1
-    response = client.get("/plans/", {"event": 1})
-    assert response.context["total"] == Plan.objects.filter(
-        event_id=1).count()
+    assert [plan["id"] for plan in response.context["plans"]] == [1]
+    assert "user" not in response.context["form"].fields
 
 
-def test_plans_filter_by_date_of_related_event(client):
+def test_plans_filter_by_date_of_related_event(client, login_visitor):
     """Фильтр по дате работает по полю связанной модели Event."""
+    account = login_visitor(3)
     response = client.get("/plans/", {"date": "2026-11-14"})
-    assert response.context["total"] == Plan.objects.filter(
-        event__event_date=date(2026, 11, 14)).count()
+    assert response.context["total"] == Plan.objects.owned_by(account).filter(
+        event__event_date=date(2026, 11, 14),
+    ).count()
 
 
-def test_plans_invalid_date_shows_error(client):
+def test_plans_invalid_date_shows_error(client, login_visitor):
     """Неверная дата не ломает страницу, выводится сообщение."""
+    login_visitor(1)
     response = client.get("/plans/", {"date": "завтра"})
     assert response.status_code == 200
     assert "ГГГГ-ММ-ДД" in response.content.decode()
 
 
-def test_plans_sort_by_user(client):
-    """Сортировка по имени посетителя."""
-    response = client.get("/plans/", {"sort": "user"})
-    names = [plan["user_name"] for plan in response.context["plans"]]
+def test_plans_sort_by_event(client, login_visitor):
+    """Сортировка по наименованию мероприятия."""
+    login_visitor(2)
+    response = client.get("/plans/", {"sort": "event"})
+    names = [plan["event_name"] for plan in response.context["plans"]]
+    assert len(names) == 2
     assert names == sorted(names)
 
 
-def test_plans_pagination_keeps_parameters(client):
-    """Пагинация: 5 записей на странице, ссылки сохраняют GET-параметры."""
-    response = client.get("/plans/", {"sort": "user"})
+def test_plans_pagination_keeps_parameters(client, login_visitor):
+    """Пагинация: 5 записей на страницу с сохранением фильтров."""
+    owner = login_visitor(2)
+    event = Event.objects.get(pk=4)
+    Plan.objects.bulk_create([
+        Plan(event=event, owner=owner, user=owner.visitor)
+        for _ in range(5)
+    ])
+    response = client.get("/plans/", {"event": 4, "sort": "event"})
     page = response.context["page_obj"]
     assert len(page) == planner.views.PLANS_PER_PAGE
     assert page.paginator.num_pages == 2
     html = response.content.decode()
-    assert "?sort=user&amp;page=2" in html
-    second = client.get("/plans/", {"sort": "user", "page": 2})
+    assert "?event=4&amp;sort=event&amp;page=2" in html
+    second = client.get("/plans/", {"event": 4, "sort": "event", "page": 2})
     assert len(second.context["page_obj"]) == 1
 
 
 @pytest.mark.parametrize("page", ["abc", "0", "999"])
-def test_plans_bad_page_number(client, page):
+def test_plans_bad_page_number(client, page, login_visitor):
     """Некорректный номер страницы не вызывает ошибку."""
+    login_visitor(1)
     assert client.get("/plans/", {"page": page}).status_code == 200
 
 
-def test_plan_detail_shows_related_objects(client):
+def test_plan_detail_shows_related_objects(client, login_visitor):
     """Карточка записи показывает связанные Event и User и статус."""
     _events, _users, plans = load_data()
     for plan in plans:
+        login_visitor(plan.user.id)
         detail = client.get(f"/plans/{plan.id}/").content.decode()
         assert escape(plan.event.name) in detail
         assert escape(plan.user.name) in detail
@@ -323,19 +338,21 @@ def test_statistics_page_matches_console_statistics(client):
     assert f"Активных записей: {stats['plans']}" in html
     assert f"{floatformat(stats['total_price'], 2)} руб." in html
     for title in ("Записи по мероприятиям", "Популярные мероприятия",
-                  "Категории", "Посетители"):
+                  "Категории"):
         assert title in html
 
 
-def test_statistics_keeps_objects_without_plans(client):
-    """Мероприятия и посетители без записей остаются со значением 0."""
+def test_statistics_keeps_objects_without_plans(client, login_visitor):
+    """События и собственный профиль без записей дают значение 0."""
     response = client.get("/plans/statistics/")
     by_event = {row["event_name"]: row for row in response.context["by_event"]}
     assert len(by_event) == Event.objects.count()
     assert by_event["Мастер-класс по гончарному делу"]["active_plans"] == 0
-    by_user = list(response.context["by_user"])
-    assert len(by_user) == User.objects.count()
-    assert any(row["active_plans"] == 0 for row in by_user)
+    assert not list(response.context["by_user"])
+    login_visitor(7)
+    mine = list(client.get("/plans/statistics/").context["by_user"])
+    assert len(mine) == 1
+    assert mine[0]["id"] == 7 and mine[0]["active_plans"] == 0
 
 
 def test_old_id_url_redirects_to_slug(client):
@@ -345,12 +362,13 @@ def test_old_id_url_redirects_to_slug(client):
     assert response["Location"] == Event.objects.get(pk=1).get_absolute_url()
 
 
-def test_plans_filter_by_each_status(client):
+def test_plans_filter_by_each_status(client, login_visitor):
     """Параметр status принимает коды Plan.Status."""
+    account = login_visitor(2)
     for value in Plan.Status.values:
         response = client.get("/plans/", {"status": value})
-        assert response.context["total"] == Plan.objects.filter(
-            status=value).count()
+        owned = Plan.objects.owned_by(account)
+        assert response.context["total"] == owned.filter(status=value).count()
 
 
 def test_statistics_counts_statuses(client):
@@ -384,8 +402,9 @@ def test_navigation_links_to_statistics(client):
 
 @pytest.mark.parametrize("url", ["/events/999/", "/events/no-such-event/",
                                  "/plans/999/"])
-def test_missing_object_returns_404(client, url):
+def test_missing_object_returns_404(client, url, login_visitor):
     """get_object_or_404(): отсутствующий объект – собственная страница 404."""
+    login_visitor(1)
     with override_settings(DEBUG=False):
         response = client.get(url)
     assert response.status_code == 404

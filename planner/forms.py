@@ -19,7 +19,6 @@ from visitors.models import User
 SORT_CHOICES = [
     ("date", "По дате"),
     ("event", "По мероприятию"),
-    ("user", "По посетителю"),
 ]
 
 
@@ -37,12 +36,6 @@ class PlanFilterForm(BootstrapFormMixin, forms.Form):
         required=False,
         label="Мероприятие",
         empty_label="Все мероприятия",
-    )
-    user = forms.ModelChoiceField(
-        queryset=User.objects.order_by("name"),
-        required=False,
-        label="Посетитель",
-        empty_label="Все посетители",
     )
     status = forms.ChoiceField(
         required=False,
@@ -107,11 +100,14 @@ class PlanForm(BootstrapFormMixin, forms.ModelForm):
             )
         return event
 
+    def get_visitor(self, cleaned_data):
+        return cleaned_data.get("user")
+
     def clean(self):
         """Проверка взаимосвязанных полей: свободные места и правила ПР1."""
         cleaned_data = super().clean()
         event = cleaned_data.get("event")
-        user = cleaned_data.get("user")
+        user = self.get_visitor(cleaned_data)
         if event is None or user is None:
             return cleaned_data
 
@@ -137,3 +133,15 @@ class PlanForm(BootstrapFormMixin, forms.ModelForm):
         if not reason.startswith("Мероприятие подходит"):
             raise ValidationError(reason, code="rules")
         return cleaned_data
+
+
+class OwnedPlanForm(PlanForm):
+    """Форма личного раздела с посетителем из учётной записи."""
+
+    def __init__(self, *args, visitor, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields.pop("user")
+        self.instance.user = visitor
+
+    def get_visitor(self, cleaned_data):
+        return self.instance.user

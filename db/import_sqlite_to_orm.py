@@ -47,13 +47,18 @@ def read_source(source):
 def import_data(source=SOURCE_DB):
     """Перенести мероприятия, посетителей и записи одной транзакцией."""
     # Модели импортируются после django.setup().
+    from django.contrib.auth import get_user_model
     from django.db import transaction
+
+    from accounts.legacy import account_for_visitor
 
     from catalog.models import Event
     from planner.models import Plan
     from visitors.models import User
 
     events, users, plans = read_source(source)
+    accounts = get_user_model().objects
+    owners = {}
     with transaction.atomic():
         # Сначала независимые сущности, затем записи с внешними ключами.
         for row in events:
@@ -69,7 +74,7 @@ def import_data(source=SOURCE_DB):
                 },
             )
         for row in users:
-            User.objects.update_or_create(
+            visitor, _ = User.objects.update_or_create(
                 pk=row["id"],
                 defaults={
                     "name": row["name"],
@@ -78,12 +83,14 @@ def import_data(source=SOURCE_DB):
                     "budget": Decimal(str(row["budget"])),
                 },
             )
+            owners[visitor.pk] = account_for_visitor(accounts, visitor).pk
         for row in plans:
             Plan.objects.update_or_create(
                 pk=row["id"],
                 defaults={
                     "event_id": row["event_id"],
                     "user_id": row["user_id"],
+                    "owner_id": owners[row["user_id"]],
                     # ПР10: признак отмены переносится в поле status.
                     "status": (
                         Plan.Status.CANCELLED

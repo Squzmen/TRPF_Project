@@ -1,0 +1,8 @@
+"""Пользовательские учётные записи."""
+
+from django.apps import AppConfig
+
+
+class AccountsConfig(AppConfig):
+    name = "accounts"
+    verbose_name = "Учётные записи"

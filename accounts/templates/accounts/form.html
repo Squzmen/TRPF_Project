@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }} – {{ site_name }}{% endblock %}
+
+{% block content %}
+    <h1>{{ title }}</h1>
+    {% if show_profile %}
+        <p>Логин: <strong>{{ user.username }}</strong></p>
+    {% endif %}
+    {% if form %}
+        <form method="post" class="col-lg-7" novalidate>
+            {% csrf_token %}
+            {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+            {% include "includes/form_fields.html" %}
+            <button type="submit" class="btn btn-primary">{{ submit_label }}</button>
+        </form>
+    {% elif show_reset_help %}
+        <p>Ссылка недействительна или уже использована.</p>
+        <a href="{% url 'accounts:password_reset' %}">Запросить новую ссылку</a>
+    {% endif %}
+    {% if show_login_help %}
+        <p class="mt-3">
+            <a href="{% url 'accounts:register' %}">Регистрация</a> ·
+            <a href="{% url 'accounts:password_reset' %}">Забыли пароль?</a>
+        </p>
+    {% endif %}
+    {% if show_profile %}
+        <p class="mt-3">
+            <a href="{% url 'accounts:password_change' %}">Сменить пароль</a>
+        </p>
+    {% endif %}
+{% endblock %}

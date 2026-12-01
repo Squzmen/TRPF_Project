@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title }} – {{ site_name }}{% endblock %}
+
+{% block content %}
+    <h1>{{ title }}</h1>
+    <p>{{ description }}</p>
+    {% if continue_to_login %}
+        <a class="btn btn-primary" href="{% url 'accounts:login' %}">Войти</a>
+    {% endif %}
+{% endblock %}

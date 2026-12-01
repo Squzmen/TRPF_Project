@@ -58,17 +58,17 @@ def test_filter_form_accepts_russian_date_format():
 def test_filter_form_converts_values():
     """is_valid() и cleaned_data: строка → date, id → объект модели."""
     form = PlanFilterForm({"date": "2026-10-17", "event": "1",
-                           "user": "1", "status": "active", "sort": "user"})
+                           "status": "active", "sort": "event"})
     assert form.is_valid()
     assert form.cleaned_data["date"] == date(2026, 10, 17)
     assert form.cleaned_data["event"] == Event.objects.get(pk=1)
-    assert form.cleaned_data["user"].name == "Анна"
+    assert form.cleaned_data["sort"] == "event"
+    assert "user" not in form.fields
 
 
 @pytest.mark.parametrize("params, field", [
     ({"date": "2026-13-45"}, "date"),
     ({"event": "999"}, "event"),
-    ({"user": "abc"}, "user"),
     ({"status": "deleted"}, "status"),
     ({"sort": "id; DROP TABLE"}, "sort"),
 ])
@@ -79,21 +79,23 @@ def test_filter_form_rejects_bad_values(params, field):
     assert field in form.errors
 
 
-def test_plan_list_uses_filter_form(client):
+def test_plan_list_uses_filter_form(client, login_visitor):
     """Список записей получает форму, фильтры применяются из GET."""
+    login_visitor(1)
     response = client.get("/plans/", {"event": 1, "status": "active"})
     assert isinstance(response.context["form"], PlanFilterForm)
-    assert response.context["total"] == 2
+    assert response.context["total"] == 1
     html = response.content.decode()
     assert 'name="event"' in html and "form-select" in html
 
 
-def test_plan_list_invalid_filter_shows_error(client):
+def test_plan_list_invalid_filter_shows_error(client, login_visitor):
     """Ошибочный фильтр выводит сообщение и не роняет страницу."""
+    account = login_visitor(1)
     response = client.get("/plans/", {"event": "999"})
     assert response.status_code == 200
     assert "Выберите корректный вариант" in response.content.decode()
-    assert response.context["total"] == Plan.objects.count()
+    assert response.context["total"] == Plan.objects.owned_by(account).count()
 
 
 # --- EventSearchForm ---------------------------------------------------
@@ -124,8 +126,9 @@ def test_plan_form_fields_and_widgets():
     assert form.fields["event"].help_text
 
 
-def test_create_page_get_shows_empty_form_with_csrf(client):
+def test_create_page_get_shows_empty_form_with_csrf(client, login_visitor):
     """GET: пустая форма, CSRF-токен, начальные значения из ссылки."""
+    login_visitor(2)
     response = client.get("/plans/create/", {"event": 5})
     html = response.content.decode()
     assert response.status_code == 200
@@ -133,8 +136,9 @@ def test_create_page_get_shows_empty_form_with_csrf(client):
     assert response.context["form"].initial["event"] == "5"
 
 
-def test_create_valid_plan_redirects(client, concert, boris):
+def test_create_valid_plan_redirects(client, concert, boris, login_visitor):
     """POST с корректными данными: запись создана, переход к карточке."""
+    owner = login_visitor(boris.pk)
     response = client.post("/plans/create/",
                            plan_data(concert, boris, "Первый ряд"))
     plan = Plan.objects.get(event=concert, user=boris)
@@ -143,14 +147,17 @@ def test_create_valid_plan_redirects(client, concert, boris):
                                            args=[plan.pk])
     assert plan.status == Plan.Status.ACTIVE
     assert plan.comment == "Первый ряд"
+    assert plan.owner == owner
 
 
-def test_create_invalid_form_is_shown_again(client, concert):
+def test_create_invalid_form_is_shown_again(client, login_visitor):
     """Ошибка: форма показывается снова, запись не создаётся."""
+    login_visitor(2)
     before = Plan.objects.count()
-    response = client.post("/plans/create/", {"event": concert.pk})
+    response = client.post("/plans/create/", {"comment": "Введённый текст"})
     assert response.status_code == 200
-    assert "Выберите посетителя." in response.content.decode()
+    assert "Выберите мероприятие." in response.content.decode()
+    assert response.context["form"]["comment"].value() == "Введённый текст"
     assert Plan.objects.count() == before
 
 
@@ -217,19 +224,23 @@ def test_custom_validator_rejects_links(concert, boris):
 
 # --- редактирование ----------------------------------------------------
 
-def test_edit_form_is_filled_from_instance(client, concert, boris):
+def test_edit_form_is_filled_from_instance(client, concert, boris,
+                                           login_visitor):
     """GET: форма заполнена данными существующей записи (instance)."""
-    plan = Plan.objects.create(event=concert, user=boris, comment="x")
+    owner = login_visitor(boris.pk)
+    plan = Plan.objects.create(event=concert, user=boris, owner=owner,
+                               comment="x")
     response = client.get(f"/plans/{plan.pk}/edit/")
     assert response.context["form"].instance == plan
     assert response.context["form"]["comment"].value() == "x"
 
 
 def test_edit_without_changes_does_not_conflict_with_itself(
-        client, concert, boris, egor):
+        client, concert, boris, egor, login_visitor):
     """Редактируемая запись исключается из проверки мест и дублей."""
     Plan.objects.create(event=concert, user=egor)
-    plan = Plan.objects.create(event=concert, user=boris)  # мест больше нет
+    owner = login_visitor(boris.pk)
+    plan = Plan.objects.create(event=concert, user=boris, owner=owner)
     response = client.post(f"/plans/{plan.pk}/edit/",
                            plan_data(concert, boris, "Без изменений"))
     assert response.status_code == 302
@@ -238,13 +249,15 @@ def test_edit_without_changes_does_not_conflict_with_itself(
     assert Plan.objects.filter(event=concert).count() == 2
 
 
-def test_edit_to_conflicting_values_is_rejected(client, concert, boris):
+def test_edit_to_conflicting_values_is_rejected(client, concert, boris,
+                                                login_visitor):
     """Изменение на мероприятие, где посетитель уже записан, отклоняется."""
     Plan.objects.create(event=concert, user=boris)
     other = Event.objects.create(
         name="Органный вечер", category="концерт", event_date=FUTURE,
         ticket_price=500, capacity=5)
-    plan = Plan.objects.create(event=other, user=boris)
+    owner = login_visitor(boris.pk)
+    plan = Plan.objects.create(event=other, user=boris, owner=owner)
     response = client.post(f"/plans/{plan.pk}/edit/",
                            plan_data(concert, boris))
     assert response.status_code == 200
@@ -254,15 +267,18 @@ def test_edit_to_conflicting_values_is_rejected(client, concert, boris):
 
 
 @pytest.mark.parametrize("plan_id", [999, 5])
-def test_edit_missing_or_cancelled_plan_returns_404(client, plan_id):
+def test_edit_missing_or_cancelled_plan_returns_404(client, plan_id,
+                                                    login_visitor):
     """get_object_or_404(Plan.objects.active(), ...) – 404."""
+    login_visitor(2)
     assert client.get(f"/plans/{plan_id}/edit/").status_code == 404
 
 
 # --- отмена ------------------------------------------------------------
 
-def test_cancel_by_post_changes_status(client):
+def test_cancel_by_post_changes_status(client, login_visitor):
     """POST: статус CANCELLED, запись остаётся в базе."""
+    login_visitor(1)
     response = client.post("/plans/1/cancel/")
     assert response.status_code == 302
     plan = Plan.objects.get(pk=1)
@@ -270,20 +286,23 @@ def test_cancel_by_post_changes_status(client):
     assert "отменена" in client.get("/plans/").content.decode()
 
 
-def test_cancel_by_get_is_not_allowed(client):
+def test_cancel_by_get_is_not_allowed(client, login_visitor):
     """GET-запрос на адрес отмены не меняет данные (405)."""
+    login_visitor(1)
     assert client.get("/plans/1/cancel/").status_code == 405
     assert Plan.objects.get(pk=1).status == Plan.Status.ACTIVE
 
 
-def test_cancel_twice_returns_404(client):
+def test_cancel_twice_returns_404(client, login_visitor):
     """Повторная отмена: активной записи уже нет."""
+    login_visitor(1)
     client.post("/plans/1/cancel/")
     assert client.post("/plans/1/cancel/").status_code == 404
 
 
-def test_forms_have_csrf_token(client):
+def test_forms_have_csrf_token(client, login_visitor):
     """Формы, изменяющие данные, содержат CSRF-токен."""
+    login_visitor(1)
     for url in ("/plans/", "/plans/1/", "/plans/create/", "/plans/1/edit/",
                 "/events/create/"):
         assert "csrfmiddlewaretoken" in client.get(url).content.decode()

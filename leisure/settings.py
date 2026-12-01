@@ -3,13 +3,11 @@
 import importlib.util
 from pathlib import Path
 
+from leisure.local_settings import secret_key
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# Ключ предназначен только для учебной разработки; в рабочей среде
-# он должен храниться вне репозитория.
-SECRET_KEY = (
-    "django-insecure-xcjx^nmb4e(l@eqcxj5&3p1zi)@((*o-(ghq(-q1)&^og58x-p"
-)
+SECRET_KEY = secret_key(BASE_DIR / ".django-secret-key")
 
 DEBUG = True
 
@@ -26,6 +24,7 @@ INSTALLED_APPS = [
     "catalog",
     "planner",
     "visitors",
+    "accounts",
 ]
 
 MIDDLEWARE = [
@@ -59,6 +58,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "catalog.context_processors.leisure_context",
+                "accounts.context_processors.navigation_context",
             ],
         },
     },
@@ -72,6 +72,15 @@ DATABASES = {
         "NAME": BASE_DIR / "db.sqlite3",
     }
 }
+
+AUTH_USER_MODEL = "accounts.User"
+LOGIN_URL = "accounts:login"
+LOGIN_REDIRECT_URL = "planner:list"
+LOGOUT_REDIRECT_URL = "homepage:index"
+
+EMAIL_BACKEND = "django.core.mail.backends.filebased.EmailBackend"
+EMAIL_FILE_PATH = BASE_DIR / "sent_emails"
+DEFAULT_FROM_EMAIL = "Культурный досуг <noreply@leisure.example>"
 
 AUTH_PASSWORD_VALIDATORS = [
     {

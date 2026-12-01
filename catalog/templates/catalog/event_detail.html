@@ -55,8 +55,9 @@
         </div>
     </div>
 
+    {% if user.is_authenticated %}
     <section class="mt-4">
-        <h2 class="h4">Записавшиеся посетители</h2>
+        <h2 class="h4">Мои записи на это мероприятие</h2>
         <ul class="list-group">
             {% for plan in plans %}
                 <li class="list-group-item">
@@ -65,10 +66,11 @@
                     </a>
                 </li>
             {% empty %}
-                <li class="list-group-item">Активных записей нет.</li>
+                <li class="list-group-item">У вас нет активных записей.</li>
             {% endfor %}
         </ul>
     </section>
+    {% endif %}
 
     <a
         href="{% url 'catalog:list' %}"
