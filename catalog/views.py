@@ -13,10 +13,12 @@ from datetime import date
 from django.contrib import messages
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
+from django.views.generic import DetailView
 
 from catalog.forms import EventForm, EventSearchForm
 from catalog.models import Event
 from events import get_event_date_status
+from leisure.mixins import DataMixin
 from planner.models import Plan
 from visitors.models import User
 
@@ -143,25 +145,23 @@ def event_redirect(request, event_id):
     return redirect(event, permanent=True)
 
 
-def event_detail(request, slug):
-    """Страница /events/<slug>/; если мероприятия нет – ответ 404."""
-    event = get_object_or_404(Event.objects.with_seats(), slug=slug)
-    # Обратная связь related_name="plans": активные записи мероприятия.
-    plans = event.plans.active().select_related("user")
+class EventDetailView(DataMixin, DetailView):
+    """Карточка мероприятия с остатком мест и активными записями."""
 
-    return render(
-        request,
-        "catalog/event_detail.html",
-        {
-            "event": event,
-            "seats_left": event.seats_left,
-            "date_status": get_event_date_status(
-                event.event_date,
-                date.today(),
-            ),
-            "plans": plans,
-        },
-    )
+    model = Event
+    queryset = Event.objects.with_seats()
+    template_name = "catalog/event_detail.html"
+    context_object_name = "event"
+
+    def get_context_data(self, **kwargs):
+        event = self.object
+        return super().get_context_data(
+            title=event.name,
+            seats_left=event.seats_left,
+            date_status=get_event_date_status(event.event_date, date.today()),
+            plans=event.plans.active().select_related("user"),
+            **kwargs,
+        )
 
 
 def event_create(request):

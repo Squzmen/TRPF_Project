@@ -54,21 +54,22 @@ def test_pages_extend_base_template(client, url):
 
 
 @pytest.mark.parametrize("url, view_name, kwargs", [
-    ("/", "index", {}),
+    ("/", "HomeView", {}),
     ("/events/", "event_list", {}),
     ("/events/search/", "event_search", {}),
     ("/events/recommend/", "event_recommend", {}),
     ("/events/3/", "event_redirect", {"event_id": 3}),
-    ("/events/dzhazovyi-vecher/", "event_detail",
+    ("/events/dzhazovyi-vecher/", "EventDetailView",
      {"slug": "dzhazovyi-vecher"}),
-    ("/plans/", "plan_list", {}),
+    ("/plans/", "PlanListView", {}),
     ("/plans/statistics/", "statistics", {}),
-    ("/plans/2/", "plan_detail", {"plan_id": 2}),
+    ("/plans/2/", "PlanDetailView", {"plan_id": 2}),
 ])
 def test_url_resolves_to_view(url, view_name, kwargs):
-    """URL связан с нужной view-функцией, параметр передаётся из пути."""
+    """URL связан с нужным представлением и передаёт параметры пути."""
     match = resolve(url)
-    assert match.func.__name__ == view_name
+    view = getattr(match.func, "view_class", match.func)
+    assert view.__name__ == view_name
     assert match.kwargs == kwargs
 
 

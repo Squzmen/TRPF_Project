@@ -7,5 +7,5 @@ from . import views
 app_name = "homepage"
 
 urlpatterns = [
-    path("", views.index, name="index"),
+    path("", views.HomeView.as_view(), name="index"),
 ]
