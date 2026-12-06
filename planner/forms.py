@@ -7,6 +7,7 @@ PlanForm – форма на основе модели (ModelForm) для соз
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxLengthValidator
 from django.utils import timezone
 
 from catalog.models import Event
@@ -87,8 +88,9 @@ class PlanForm(BootstrapFormMixin, forms.ModelForm):
         self.fields["event"].queryset = Event.objects.order_by(
             "event_date", "name")
         self.fields["user"].queryset = User.objects.order_by("name")
-        self.fields["comment"].max_length = 500
-        self.fields["comment"].validators.append(validate_no_links)
+        comment = self.fields["comment"]
+        comment.widget.attrs["maxlength"] = 500
+        comment.validators.extend([MaxLengthValidator(500), validate_no_links])
 
     def clean_event(self):
         """Проверка одного поля: на прошедшее мероприятие не записывают."""
