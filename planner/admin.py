@@ -13,6 +13,11 @@ class PlanInlineBase(admin.TabularInline):
     show_change_link = True
     readonly_fields = ("created_at",)
 
+    def get_readonly_fields(self, request, obj=None):
+        if request.user.has_perm("planner.cancel_plan"):
+            return self.readonly_fields
+        return (*self.readonly_fields, "status")
+
 
 class EventPlanInline(PlanInlineBase):
     """Записи на мероприятие: выбирается посетитель."""
@@ -37,21 +42,35 @@ class PlanAdmin(admin.ModelAdmin):
         "event",
         "event_date",
         "user",
+        "owner",
         "status",
         "created_at",
     )
     list_display_links = ("id", "event")
-    list_editable = ("status",)
     list_filter = ("status", "event__category", "event")
     search_fields = ("event__name", "user__name")
     ordering = ("event__event_date", "id")
     list_per_page = 20
     # Мероприятие и посетитель загружаются в том же SQL-запросе (JOIN).
-    list_select_related = ("event", "user")
+    list_select_related = ("event", "user", "owner")
     autocomplete_fields = ("event", "user")
-    readonly_fields = ("created_at",)
+    readonly_fields = ("created_at", "owner")
     date_hierarchy = "event__event_date"
     actions = ("cancel_plans", "restore_plans", "complete_plans")
+
+    def get_readonly_fields(self, request, obj=None):
+        if self.has_cancel_permission(request):
+            return self.readonly_fields
+        return (*self.readonly_fields, "status")
+
+    def save_model(self, request, obj, form, change):
+        if not change or "user" in form.changed_data:
+            obj.owner = getattr(obj.user, "account", None)
+        super().save_model(request, obj, form, change)
+
+    def has_cancel_permission(self, request):
+        return (self.has_change_permission(request)
+                and request.user.has_perm("planner.cancel_plan"))
 
     @admin.display(description="Дата мероприятия",
                    ordering="event__event_date")
@@ -62,7 +81,9 @@ class PlanAdmin(admin.ModelAdmin):
         updated = queryset.update(status=status)
         self.message_user(request, f"{message}: {updated}.")
 
-    @admin.action(description="Отменить выбранные записи")
+    @admin.action(
+        permissions=["cancel"], description="Отменить выбранные записи",
+    )
     def cancel_plans(self, request, queryset):
         self._set_status(request, queryset, Plan.Status.CANCELLED,
                          "Отменено записей")

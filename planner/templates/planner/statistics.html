@@ -111,8 +111,9 @@
         </table>
     </section>
 
+    {% if by_user %}
     <section class="mb-4">
-        <h2 class="h4">Посетители</h2>
+        <h2 class="h4">Моя статистика</h2>
         <table class="table table-striped">
             <thead>
                 <tr>
@@ -136,6 +137,7 @@
             </tbody>
         </table>
     </section>
+    {% endif %}
 
     <a
         href="{% url 'planner:list' %}"

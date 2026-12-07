@@ -5,10 +5,13 @@ Django ORM; в списке добавлены фильтрация, сорти�
 ПР10: статусы Plan.Status и методы менеджера Plan.objects.
 ПР11: фильтры через PlanFilterForm; создание, редактирование (ModelForm
 PlanForm) и отмена записи POST-запросом.
+ПР13: список, карточка и формы записей используют классовые представления.
 """
 
 from django.contrib import messages
-from django.core.paginator import Paginator
+from django.contrib.auth.decorators import login_required
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
 from django.db.models import (
     Avg,
     Count,
@@ -21,81 +24,73 @@ from django.db.models import (
     Sum,
 )
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST
+from django.views.generic import CreateView, DetailView, ListView, UpdateView
 
 from catalog.models import Event
-from planner.forms import PlanFilterForm, PlanForm
+from leisure.mixins import DataMixin
+from planner.forms import OwnedPlanForm, PlanFilterForm
 from planner.models import Plan
 from visitors.models import User
 
-PLANS_PER_PAGE = 5
+PLANS_PER_PAGE = DataMixin.paginate_by
 POPULAR_MIN_PLANS = 2
 
 # Разрешённые значения параметра sort и поля сортировки.
 PLAN_SORT_FIELDS = {
     "date": "event__event_date",
     "event": "event__name",
-    "user": "user__name",
 }
 
 
-def plan_list(request):
-    """Страница /plans/: фильтры по дате, мероприятию, посетителю, статусу."""
-    # GET-параметры проверяет форма: DateField, ModelChoiceField, ChoiceField.
-    form = PlanFilterForm(request.GET)
-    form.is_valid()
-    # В cleaned_data попадают только значения, прошедшие проверку;
-    # ошибочные поля выводятся в шаблоне и не участвуют в фильтрации.
-    data = form.cleaned_data
+class PlanListView(LoginRequiredMixin, DataMixin, ListView):
+    """Планы с фильтрами и устойчивым порядком для пагинации."""
 
-    plans = Plan.objects.all()
-    if data.get("status"):
-        plans = plans.filter(status=data["status"])
-    if data.get("date"):
-        # Фильтрация по полю связанной модели Event (метод менеджера).
-        plans = plans.for_date(data["date"])
-    if data.get("event"):
-        plans = plans.filter(event=data["event"])
-    if data.get("user"):
-        plans = plans.filter(user=data["user"])
+    model = Plan
+    template_name = "planner/plan_list.html"
+    context_object_name = "plans"
+    title_page = "Планы"
+    paginate_by = PLANS_PER_PAGE
+    ordering = (PLAN_SORT_FIELDS["date"], "id")
+    allow_empty = True
 
-    sort = data.get("sort") or "date"
-    plans = (
-        plans
-        .annotate(
+    def get_queryset(self):
+        self.filter_form = PlanFilterForm(self.request.GET)
+        self.filter_form.is_valid()
+        data = self.filter_form.cleaned_data
+
+        plans = super().get_queryset().owned_by(self.request.user)
+        if data.get("status"):
+            plans = plans.filter(status=data["status"])
+        if data.get("date"):
+            plans = plans.for_date(data["date"])
+        if data.get("event"):
+            plans = plans.filter(event=data["event"])
+        if data.get("sort"):
+            plans = plans.order_by(PLAN_SORT_FIELDS[data["sort"]], "id")
+
+        return plans.annotate(
             event_name=F("event__name"),
             event_date=F("event__event_date"),
             category=F("event__category"),
             user_name=F("user__name"),
+        ).values(
+            "id", "status", "event_id", "event_name", "event_date",
+            "category", "user_id", "user_name", "owner_id",
         )
-        .order_by(PLAN_SORT_FIELDS[sort], "id")
-        .values(
-            "id",
-            "status",
-            "event_id",
-            "event_name",
-            "event_date",
-            "category",
-            "user_id",
-            "user_name",
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        data = self.filter_form.cleaned_data
+        context.update(
+            form=self.filter_form,
+            total=context["paginator"].count,
+            active_total=self.object_list.active().count(),
+            only_active=data.get("status") == Plan.Status.ACTIVE,
+            sort=data.get("sort") or "date",
         )
-    )
-
-    paginator = Paginator(plans, PLANS_PER_PAGE)
-    page_obj = paginator.get_page(request.GET.get("page"))
-
-    return render(
-        request,
-        "planner/plan_list.html",
-        {
-            "form": form,
-            "plans": page_obj,
-            "page_obj": page_obj,
-            "total": paginator.count,
-            "only_active": data.get("status") == Plan.Status.ACTIVE,
-            "sort": sort,
-        },
-    )
+        return context
 
 
 def statistics(request):
@@ -167,8 +162,11 @@ def statistics(request):
         .order_by("-active_plans", "name")
     )
 
+    visitor_id = (
+        request.user.visitor_id if request.user.is_authenticated else None
+    )
     by_user = (
-        User.objects
+        User.objects.filter(pk=visitor_id)
         .annotate(
             user_name=F("name"),
             active_plans=Count("plans", filter=active),
@@ -197,66 +195,92 @@ def statistics(request):
     )
 
 
-def plan_detail(request, plan_id):
-    """Страница /plans/<id>/; если записи нет – ответ 404."""
-    plan = get_object_or_404(
-        Plan.objects.with_details(),
-        pk=plan_id,
-    )
-    return render(
-        request,
-        "planner/plan_detail.html",
-        {"plan": plan},
-    )
+class OwnedPlanMixin(LoginRequiredMixin):
+    """Запрашивает объекты только в пределах личного раздела."""
+
+    def get_queryset(self):
+        return super().get_queryset().owned_by(self.request.user)
 
 
-def plan_create(request):
-    """Страница /plans/create/: GET – пустая форма, POST – сохранение."""
-    if request.method == "POST":
-        form = PlanForm(request.POST)
-        if form.is_valid():
-            # commit=False: объект создан, но ещё не сохранён в базе –
-            # можно задать поля, которых нет в форме.
-            plan = form.save(commit=False)
-            plan.status = Plan.Status.ACTIVE
-            plan.save()
-            messages.success(request, f"Запись №{plan.pk} оформлена.")
-            return redirect("planner:detail", plan_id=plan.pk)
-    else:
-        # Начальные значения из ссылки «Записаться» (?event=&user=).
-        form = PlanForm(initial={
-            "event": request.GET.get("event"),
-            "user": request.GET.get("user"),
-        })
-    return render(
-        request,
-        "planner/plan_form.html",
-        {"form": form, "title": "Новая запись на мероприятие"},
-    )
+class PlanDetailView(OwnedPlanMixin, DataMixin, DetailView):
+    """Карточка записи; неизвестный идентификатор возвращает 404."""
+
+    model = Plan
+    queryset = Plan.objects.with_details()
+    template_name = "planner/plan_detail.html"
+    context_object_name = "plan"
+    pk_url_kwarg = "plan_id"
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(title=f"Запись №{self.object.pk}",
+                                        **kwargs)
 
 
-def plan_update(request, plan_id):
-    """Страница /plans/<id>/edit/: изменение активной записи."""
-    plan = get_object_or_404(Plan.objects.active(), pk=plan_id)
-    # instance=plan: форма заполняется данными записи и при save()
-    # обновляет её, а не создаёт новую.
-    form = PlanForm(request.POST or None, instance=plan)
-    if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, f"Запись №{plan.pk} изменена.")
-        return redirect("planner:detail", plan_id=plan.pk)
-    return render(
-        request,
-        "planner/plan_form.html",
-        {"form": form, "title": f"Изменение записи №{plan.pk}",
-         "plan": plan},
-    )
+class PlanCreateView(LoginRequiredMixin, DataMixin, CreateView):
+    """Создание записи с проверками PlanForm."""
+
+    model = Plan
+    form_class = OwnedPlanForm
+    template_name = "planner/plan_form.html"
+    title_page = "Новая запись на мероприятие"
+
+    def get_initial(self):
+        return {
+            **super().get_initial(),
+            "event": self.request.GET.get("event"),
+        }
+
+    def get_form_kwargs(self):
+        visitor = self.request.user.visitor
+        if visitor is None:
+            raise PermissionDenied("К аккаунту нужно привязать посетителя.")
+        return {**super().get_form_kwargs(), "visitor": visitor}
+
+    def get_success_url(self):
+        return reverse("planner:detail", args=[self.object.pk])
+
+    def form_valid(self, form):
+        form.instance.owner = self.request.user
+        form.instance.status = Plan.Status.ACTIVE
+        response = super().form_valid(form)
+        messages.success(self.request, f"Запись №{self.object.pk} оформлена.")
+        return response
 
 
+class PlanUpdateView(OwnedPlanMixin, DataMixin, UpdateView):
+    """Изменение только активной записи."""
+
+    model = Plan
+    queryset = Plan.objects.active().select_related("user")
+    form_class = OwnedPlanForm
+    template_name = "planner/plan_form.html"
+    context_object_name = "plan"
+    pk_url_kwarg = "plan_id"
+
+    def get_context_data(self, **kwargs):
+        return super().get_context_data(
+            title=f"Изменение записи №{self.object.pk}", **kwargs,
+        )
+
+    def get_form_kwargs(self):
+        return {**super().get_form_kwargs(), "visitor": self.object.user}
+
+    def get_success_url(self):
+        return reverse("planner:detail", args=[self.object.pk])
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        messages.success(self.request, f"Запись №{self.object.pk} изменена.")
+        return response
+
+
+@login_required
 @require_POST
 def plan_cancel(request, plan_id):
     """POST /plans/<id>/cancel/: отмена записи (GET – ответ 405)."""
-    plan = get_object_or_404(Plan.objects.active(), pk=plan_id)
+    plan = get_object_or_404(
+        Plan.objects.active().owned_by(request.user), pk=plan_id,
+    )
     # Запись не удаляется: меняется статус на CANCELLED.
     plan.cancel()
     messages.success(request, f"Запись №{plan.pk} отменена.")

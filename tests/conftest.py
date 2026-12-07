@@ -38,3 +38,16 @@ def project_data(db):
 def client():
     """Тестовый клиент, обращающийся к разрешённому хосту localhost."""
     return Client(SERVER_NAME="localhost")
+
+
+@pytest.fixture
+def login_visitor(client, project_data):
+    """Вход в учётную запись импортированного посетителя."""
+    from django.contrib.auth import get_user_model
+
+    def login(visitor_id):
+        account = get_user_model().objects.get(visitor_id=visitor_id)
+        client.force_login(account)
+        return account
+
+    return login
